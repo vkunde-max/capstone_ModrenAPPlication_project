@@ -1,0 +1,10 @@
+Runtime alert persistence check
+
+GET /alerts before transition: 2 alerts
+PATCH online -> offline, request ID lab-trace-401: 200 OK
+GET /alerts after transition: 3 alerts
+PATCH offline -> offline, request ID lab-trace-402: 200 OK
+GET /alerts after repeat: 3 alerts
+
+Trace device: d2b8d6f0-75d8-4dd3-a63b-c5dcd8138dd0
+Exactly one alert exists for the trace device.

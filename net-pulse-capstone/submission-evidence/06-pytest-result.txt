@@ -1,0 +1,6 @@
+$ .venv/bin/python -m pytest -q
+................................                                         [100%]
+
+32 passed, 1 warning in 2.16s
+
+The warning is StarletteDeprecationWarning from the installed TestClient/httpx integration; all tests passed.
