@@ -1,0 +1,36 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-sans/700.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+:root {
+  font-family: 'IBM Plex Sans', sans-serif;
+  color: #21332c;
+  background: #f3f6f3;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  --ink: #20342c;
+  --muted: #748079;
+  --line: #e0e6e2;
+  --paper: #f3f6f3;
+  --red: #ad4b3b;
+  --red-soft: #fbefeb;
+  --coral: #c66b4c;
+  --mono: 'IBM Plex Mono', monospace;
+}
+
+* { box-sizing: border-box; }
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background-color: var(--paper);
+  background-image: linear-gradient(rgba(31,57,45,.022) 1px, transparent 1px), linear-gradient(90deg, rgba(31,57,45,.022) 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+button { font-family: inherit; }
+::selection { color: #fff; background: #39795f; }

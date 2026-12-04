@@ -1,13 +1,13 @@
-from datetime import datetime, timezone
-from uuid import uuid4
+from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.database import Base
 from app.db.models import AlertRow, DeviceRow
-from app.models import AlertResponse, DeviceResponse
+from app.models import DeviceCreate, DeviceResponse, StatusUpdate
 from app.repositories.sqlalchemy_device_repository import SQLAlchemyDeviceRepository
 from app.services.device_service import (
     DeviceAlreadyExistsError,
@@ -17,110 +17,139 @@ from app.services.device_service import (
 
 
 @pytest.fixture
-def repository_session(tmp_path):
-    engine = create_engine(
-        f"sqlite:///{tmp_path / 'repository-test.db'}",
-        connect_args={"check_same_thread": False},
-    )
-    Base.metadata.create_all(bind=engine)
-    with Session(engine) as session:
-        yield SQLAlchemyDeviceRepository(session), session
-    engine.dispose()
+def sql_session_factory(tmp_path: Path) -> Iterator[sessionmaker[Session]]:
+    engine = create_engine(f"sqlite:///{tmp_path / 'repository-test.db'}")
+    try:
+        Base.metadata.create_all(bind=engine)
+        factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+        yield factory
+    finally:
+        engine.dispose()
 
 
-def test_device_repository_methods(repository_session) -> None:
-    repository, session = repository_session
-    device = DeviceResponse(
-        device_id=uuid4(),
-        name="Edge Router",
-        device_type="router",
-        ip_address="192.168.1.1",
-    )
-
-    assert repository.add_device(device) == device
-    assert repository.get_device(device.device_id) == device
-    assert repository.list_devices() == [device]
-
-    updated = repository.update_status(device.device_id, "offline")
-    assert updated is not None
-    assert updated.status == "offline"
-    assert session.get(DeviceRow, device.device_id).status == "offline"
-    assert repository.update_status(uuid4(), "offline") is None
-
-    deleted = repository.delete_device(device.device_id)
-    assert deleted == updated
-    assert repository.get_device(device.device_id) is None
-    assert repository.delete_device(device.device_id) is None
-
-
-def test_alert_repository_methods_preserve_alert_response_fields(
-    repository_session,
+def test_sqlalchemy_repository_create_read_update_persists_across_sessions(
+    sql_session_factory: sessionmaker[Session],
 ) -> None:
-    repository, session = repository_session
-    device_id = uuid4()
-    alert = AlertResponse(
-        device_id=device_id,
-        message="Device went offline",
-        timestamp=datetime.now(timezone.utc),
-    )
+    with sql_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        created = repository.add_device(
+            DeviceCreate(
+                name="Database router",
+                device_type="router",
+                ip_address="192.0.2.21",
+            )
+        )
+        session.commit()
 
-    assert repository.save_alert(alert) == alert
+    with sql_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        retrieved = repository.get_device(created.device_id)
+        assert retrieved is not None
+        assert retrieved.name == "Database router"
+        assert repository.list_devices() == [retrieved]
 
-    alerts = repository.list_alerts()
-    assert len(alerts) == 1
-    assert alerts[0].device_id == device_id
-    assert alerts[0].message == alert.message
-    assert alerts[0].timestamp.utcoffset().total_seconds() == 0
-    assert repository.list_alerts(uuid4()) == []
-    assert len(session.scalars(select(AlertRow)).all()) == 1
+        updated = repository.update_status(
+            created.device_id, StatusUpdate(status="offline")
+        )
+        assert updated is not None
+        assert updated.status == "offline"
+        session.commit()
+
+    with sql_session_factory() as session:
+        persisted = SQLAlchemyDeviceRepository(session).get_device(created.device_id)
+        assert persisted is not None
+        assert persisted.status == "offline"
 
 
-def test_service_duplicate_and_missing_errors_with_sqlalchemy_repository(
-    repository_session,
+def test_sqlalchemy_service_summary_counts_persisted_devices(
+    sql_session_factory: sessionmaker[Session],
 ) -> None:
-    repository, session = repository_session
-    service = DeviceService(repository)
-    device = DeviceResponse(
-        device_id=uuid4(),
-        name="Unique Router",
-        device_type="router",
-        ip_address="192.168.1.70",
-    )
-    service.register(device)
-    session.flush()
+    with sql_session_factory() as session:
+        service = DeviceService(SQLAlchemyDeviceRepository(session))
+        service.create_device(
+            DeviceCreate(
+                name="Online router",
+                device_type="router",
+                ip_address="192.0.2.22",
+                status="online",
+            )
+        )
+        service.create_device(
+            DeviceCreate(
+                name="Offline server",
+                device_type="server",
+                ip_address="192.0.2.23",
+                status="offline",
+            )
+        )
+        session.commit()
 
-    with pytest.raises(DeviceAlreadyExistsError):
+    with sql_session_factory() as session:
+        summary = DeviceService(
+            SQLAlchemyDeviceRepository(session)
+        ).get_device_summary()
+
+    assert summary.total_devices == 2
+    assert summary.online_count == 1
+    assert summary.offline_count == 1
+    assert summary.device_types == ["router", "server"]
+
+
+def test_sqlalchemy_service_duplicate_and_missing_device_errors(
+    sql_session_factory: sessionmaker[Session],
+) -> None:
+    with sql_session_factory() as session:
+        service = DeviceService(SQLAlchemyDeviceRepository(session))
+        device = DeviceResponse(
+            device_id=42,
+            name="Registered switch",
+            device_type="switch",
+            ip_address="192.0.2.24",
+            status="online",
+        )
         service.register(device)
-    with pytest.raises(DeviceNotFoundError):
-        service.get_device(uuid4())
-    with pytest.raises(DeviceNotFoundError):
-        service.update_status(uuid4(), "offline")
+
+        with pytest.raises(DeviceAlreadyExistsError):
+            service.register(device)
+        with pytest.raises(DeviceNotFoundError):
+            service.get_device(999)
+        with pytest.raises(DeviceNotFoundError):
+            service.update_status(999, StatusUpdate(status="offline"))
 
 
-def test_changes_persist_across_separate_sessions(repository_session) -> None:
-    repository, session = repository_session
-    device = DeviceResponse(
-        device_id=uuid4(),
-        name="Persistent Router",
-        device_type="router",
-        ip_address="192.168.1.71",
-    )
-    alert = AlertResponse(
-        device_id=device.device_id,
-        message="Device went offline",
-        timestamp=datetime.now(timezone.utc),
-    )
+def test_sqlalchemy_online_to_offline_creates_one_persisted_alert(
+    sql_session_factory: sessionmaker[Session],
+) -> None:
+    with sql_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        service = DeviceService(repository)
+        device = service.create_device(
+            DeviceCreate(
+                name="Online switch",
+                device_type="switch",
+                ip_address="192.0.2.25",
+                status="online",
+            )
+        )
 
-    repository.add_device(device)
-    repository.update_status(device.device_id, "offline")
-    repository.save_alert(alert)
-    session.commit()
+        updated = service.update_status(
+            device.device_id, StatusUpdate(status="offline")
+        )
+        assert updated.status == "offline"
+        assert len(repository.list_alerts()) == 1
 
-    with Session(session.get_bind()) as next_session:
-        next_repository = SQLAlchemyDeviceRepository(next_session)
-        persisted_device = next_repository.get_device(device.device_id)
-        persisted_alerts = next_repository.list_alerts(device.device_id)
+        service.update_status(device.device_id, StatusUpdate(status="offline"))
+        assert len(repository.list_alerts()) == 1
+        session.commit()
 
-    assert persisted_device is not None
-    assert persisted_device.status == "offline"
-    assert persisted_alerts == [alert]
+    with sql_session_factory() as session:
+        repository = SQLAlchemyDeviceRepository(session)
+        persisted = repository.get_device(device.device_id)
+        alerts = repository.list_alerts()
+        assert persisted is not None
+        assert persisted.status == "offline"
+        assert len(alerts) == 1
+        assert alerts[0].device_id == device.device_id
+        assert alerts[0].message == f"Device {device.device_id} went offline."
+        assert len(session.query(AlertRow).all()) == 1
+        assert len(session.query(DeviceRow).all()) == 1

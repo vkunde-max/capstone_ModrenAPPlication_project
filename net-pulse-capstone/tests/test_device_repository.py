@@ -1,44 +1,51 @@
-from uuid import uuid4
+from datetime import datetime, timezone
 
-from app.models import AlertResponse, DeviceResponse
+from app.models import AlertResponse, DeviceCreate, StatusUpdate
 from app.repositories.device_repository import InMemoryDeviceRepository
 
 
-def test_devices_and_alerts_are_isolated_and_returned_as_copies() -> None:
+def test_repository_returns_copies_of_devices_and_alerts() -> None:
     repository = InMemoryDeviceRepository()
-    other_repository = InMemoryDeviceRepository()
-    device = DeviceResponse(
-        device_id=uuid4(),
-        name="Edge Router",
-        device_type="router",
-        ip_address="192.168.1.1",
+    device = repository.add_device(
+        DeviceCreate(name="Router", device_type="router", ip_address="10.0.0.1")
     )
+    device.name = "Changed outside repository"
 
-    returned_device = repository.add_device(device)
-    returned_device.name = "Changed outside repository"
-    fetched_device = repository.get_device(device.device_id)
-    assert fetched_device is not None
-    assert fetched_device.name == "Edge Router"
+    retrieved = repository.get_device(device.device_id)
+    assert retrieved is not None
+    assert retrieved.name == "Router"
 
-    fetched_device.status = "offline"
+    listed = repository.list_devices()
+    listed[0].status = "offline"
     assert repository.get_device(device.device_id).status == "online"
 
-    updated_device = repository.update_status(device.device_id, "offline")
-    assert updated_device is not None
-    assert updated_device.status == "offline"
-    assert repository.list_devices()[0].status == "offline"
-    assert other_repository.list_devices() == []
+    updated = repository.update_status(
+        device.device_id, StatusUpdate(status="offline")
+    )
+    assert updated is not None
+    updated.status = "online"
+    assert repository.get_device(device.device_id).status == "offline"
 
-    alert = AlertResponse(device_id=device.device_id, message="Device unreachable")
-    returned_alert = repository.save_alert(alert)
-    returned_alert.message = "Changed outside repository"
-    listed_alerts = repository.list_alerts(device.device_id)
-    assert len(listed_alerts) == 1
-    assert listed_alerts[0].message == "Device unreachable"
-    assert other_repository.list_alerts() == []
+    alert = AlertResponse(
+        device_id=device.device_id,
+        message="Device is offline",
+        timestamp=datetime.now(timezone.utc),
+    )
+    saved = repository.save_alert(alert)
+    saved.message = "Changed outside repository"
+    alerts = repository.list_alerts()
+    assert alerts[0].message == "Device is offline"
+    alerts[0].message = "Changed in returned list"
+    assert repository.list_alerts()[0].message == "Device is offline"
 
 
-def test_update_status_returns_none_for_unknown_device() -> None:
-    repository = InMemoryDeviceRepository()
+def test_repository_storage_is_instance_scoped() -> None:
+    first = InMemoryDeviceRepository()
+    first.add_device(
+        DeviceCreate(name="Server", device_type="server", ip_address="10.0.0.2")
+    )
+    second = InMemoryDeviceRepository()
 
-    assert repository.update_status(uuid4(), "offline") is None
+    assert len(first.list_devices()) == 1
+    assert second.list_devices() == []
+    assert second.list_alerts() == []

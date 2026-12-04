@@ -1,8 +1,8 @@
- is showing failed to load page# Device API
+# Netpulse API
 
-A small FastAPI modular monolith with route, service, repository, and event responsibilities. Device records and alerts are stored in SQLite at `netpulse.db` and persist across server restarts.
+## Run
 
-## Run NetPulse
+From the project directory, create and activate a virtual environment, install dependencies, and start Uvicorn:
 
 ```bash
 python3 -m venv .venv
@@ -11,32 +11,41 @@ python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload
 ```
 
-API documentation is available at `http://127.0.0.1:8000/docs`.
+The API is available at `http://127.0.0.1:8000`, with interactive documentation at `http://127.0.0.1:8000/docs`. Device and alert records are persisted in `netpulse.db` in the working directory. Creating a device assigns a numeric `device_id`, which is returned in the response.
 
-## Request IDs and Logs
+## Dashboard
 
-Each HTTP response includes `X-Request-ID`. A caller may provide a 1-64 character value containing only letters, numbers, underscores, or hyphens; otherwise NetPulse generates a UUID hex value. `request_id` correlates events from one HTTP request. `device_id` identifies a persisted device and may appear in multiple requests.
+Start the API in a terminal from the project directory, then start the React dashboard in another terminal:
 
-Application events are one JSON object per line. A status transition can produce records like:
-
-```json
-{"device_id":"d2b8d6f0-75d8-4dd3-a63b-c5dcd8138dd0","previous_status":"online","status":"offline","event":"device_status_changed","request_id":"lab-trace-401","level":"info","logger":"app.services.device_service","timestamp":"2026-11-30T10:20:50.395978Z"}
-{"device_id":"d2b8d6f0-75d8-4dd3-a63b-c5dcd8138dd0","event":"offline_alert_created","request_id":"lab-trace-401","level":"info","logger":"app.services.device_service","timestamp":"2026-11-30T10:20:50.396271Z"}
-{"request_id":"lab-trace-401","method":"PATCH","path":"/devices/{device_id}/status","status_code":200,"duration_ms":33.27,"event":"request_completed","level":"info","logger":"app.main","timestamp":"2026-11-30T10:20:50.424962Z"}
+```bash
+cd frontend
+npm install
+npm run build
+npm run dev
 ```
 
-In this runtime check, device `d2b8d6f0-75d8-4dd3-a63b-c5dcd8138dd0` moved from online to offline under `lab-trace-401`, and the response returned the same request ID. The persisted alert count increased from two to three. Repeating the offline update with `lab-trace-402` left the count at three.
+Vite serves the dashboard at the local URL it prints (normally `http://localhost:5173`). Requests to `/devices` are proxied to the API at `http://127.0.0.1:8000`. If the API must use another port, set `NETPULSE_API_TARGET` when starting Vite, for example `NETPULSE_API_TARGET=http://127.0.0.1:8001 npm run dev -- --port 5174`.
 
-`INFO` records successful registration and status workflows plus every completed request. `WARNING` records handled 404 and 409 domain errors. `ERROR` records unexpected exceptions with their type and traceback; the HTTP error response does not expose exception details.
-
-The redaction processor masks top-level fields named `password`, `token`, `api_key`, `authorization`, or `secret`, regardless of case. This is a last-resort safety net, not permission to log secrets. Do not log whole request bodies, credentials, connection URLs, personal data, or nested sensitive structures.
-
-## ASGI and WSGI
-
-FastAPI and Uvicorn serve the API through ASGI. Persistence currently uses synchronous SQLAlchemy sessions and repositories. FastAPI runs synchronous `def` route handlers in its worker thread pool, which keeps blocking database calls off the event loop; avoid adding synchronous database work directly to `async def` handlers. This keeps the current repository and transaction model simple, while an async SQLAlchemy migration may be useful if database concurrency becomes a bottleneck.
-
-## Test
+Run the tests with:
 
 ```bash
 python -m pytest -q
 ```
+
+## Logging
+
+Application events are JSON objects. For example:
+
+```json
+{"event":"device_status_changed","level":"info","timestamp":"2026-11-30T10:25:38Z","request_id":"lab-trace-401","device_id":5}
+```
+
+`request_id` correlates events for an HTTP request; the middleware accepts a safe `X-Request-ID` or generates one, and returns it in the response header. `device_id` identifies a persisted device and is independent of the request. Reusing a request ID across requests groups their events together.
+
+INFO records successful operations and request completion. WARNING records handled device errors such as missing or duplicate IDs. ERROR records unexpected exceptions with a sanitized stack trace. Completion events include the method, route template or path without the query string, status code, and elapsed time in milliseconds.
+
+Do not log request bodies, passwords, tokens, personal data, connection URLs, or nested sensitive structures. Redaction of top-level `password`, `token`, `api_key`, `authorization`, and `secret` fields is a last-resort safety net, not a substitute for safe logging; nested values are not redacted. Uvicorn may separately log access URLs or full tracebacks for re-raised exceptions, so avoid putting secrets in URLs or exception messages.
+
+## Runtime
+
+Uvicorn is the ASGI server, and FastAPI is the ASGI application. ASGI supports async endpoints such as the simulated probe. The probe performs a synchronous SQLAlchemy lookup before awaiting its simulation, which can block the event loop; this is a small-lab trade-off. In production, use a synchronous `def` route for synchronous database work or an async database driver. Older WSGI interfaces are synchronous and do not provide the same native async request handling.

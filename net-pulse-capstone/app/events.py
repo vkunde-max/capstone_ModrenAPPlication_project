@@ -1,40 +1,41 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from uuid import UUID
+from typing import Any
 
 from app.models import AlertResponse
 from app.repositories.contracts import DeviceRepository
 
 
 @dataclass(frozen=True)
-class DeviceCreated:
-    device_id: UUID
+class DeviceEvent:
+    event_type: str
+    device_id: int
+    payload: dict[str, Any]
 
 
-@dataclass(frozen=True)
-class DeviceDeleted:
-    device_id: UUID
+EventHandler = Callable[[DeviceEvent], None]
 
 
 class EventBus:
     def __init__(self) -> None:
-        self._handlers: list[Callable[[object], None]] = []
+        self._handlers: list[EventHandler] = []
 
-    def subscribe(self, handler: Callable[[object], None]) -> None:
+    def subscribe(self, handler: EventHandler) -> None:
         self._handlers.append(handler)
 
-    def publish(self, event: object) -> None:
+    def publish(self, event: DeviceEvent) -> None:
         for handler in self._handlers:
             handler(event)
 
 
 def create_offline_alert(
-    repository: DeviceRepository, device_id: UUID
+    repository: DeviceRepository, device_id: int
 ) -> None:
-    alert = AlertResponse(
-        device_id=device_id,
-        message=f"Device {device_id} went offline.",
-        timestamp=datetime.now(timezone.utc),
+    repository.save_alert(
+        AlertResponse(
+            device_id=device_id,
+            message=f"Device {device_id} went offline.",
+            timestamp=datetime.now(timezone.utc),
+        )
     )
-    repository.save_alert(alert)
